@@ -6,8 +6,8 @@
 
 ## 当前能力
 
-- Python 标准库 HTTP 服务
-- 本地登录页和菜单式管理页面
+- Python 标准库 HTTP 服务，单端口同时提供 API 和 React 页面
+- React + Ant Design 本地管理页面
 - `.env` 环境变量加载和开发环境自动重载
 - 微信 `cgi-bin/token` 令牌获取
 - 微信 `cgi-bin/draft/batchget` 草稿批量获取接口验证
@@ -20,10 +20,18 @@
 
 ```bash
 cp .env.example .env
+cd frontend && npm install && cd ..
 python3 scripts/local_runner.py
 ```
 
-默认直接加载项目根目录下的 `.env` 并开启热更新，修改 Python 代码或 `.env` 后会自动重启服务。浏览器打开 `http://127.0.0.1:8000`。
+首次启动会自动构建 frontend/dist，之后 Python 服务在同一个地址提供页面和 API。浏览器打开 http://127.0.0.1:8000。Node.js 需要满足 Vite 8 的要求，建议使用 Node.js 20.19+。
+
+前端也可以单独检查和构建。
+
+    npm --prefix frontend run typecheck
+    npm --prefix frontend run build
+
+FRONTEND_AUTO_BUILD=0 可以关闭服务启动时的自动构建，适合已经准备好 frontend/dist 的部署环境。
 
 本地登录配置来自 `.env`。
 
@@ -54,7 +62,7 @@ Content-Type: application/json
 
 ## 本地动态运行
 
-`scripts/local_runner.py` 默认加载项目根目录的 `.env` 文件并自动开启热更新（监听 `*.py` 与环境文件变化并自动重启）。
+scripts/local_runner.py 默认加载项目根目录的 .env 文件并自动开启热更新（监听 *.py、React frontend/src 和环境文件变化并自动重启）。
 
 ```bash
 python3 scripts/local_runner.py
@@ -92,6 +100,7 @@ python3 scripts/local_runner.py --no-reload --target ./scripts/check_draft_permi
 
 ```text
 app/                        # 配置、认证、服务、网页和微信客户端
+frontend/                   # React + Ant Design 前端源码和 Vite 构建配置
 scripts/                    # 本地启动器和接口检查脚本
 docs/                       # Agent 设计和提示词文档
 tests/                      # 单元测试
@@ -101,7 +110,8 @@ tests/                      # 单元测试
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v
-node --check app/static/app.js
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
 git diff --check
 ```
 

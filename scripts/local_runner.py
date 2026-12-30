@@ -27,6 +27,7 @@ from typing import Any
 DEFAULT_TARGET = "app.main:main"
 DEFAULT_ENV_FILE = ".env"
 IGNORED_WATCH_PARTS = {".git", ".venv", "__pycache__", ".pytest_cache", "data"}
+FRONTEND_WATCH_FILES = ("package.json", "package-lock.json", "vite.config.js", "index.html")
 
 
 def parse_env_line(line: str) -> tuple[str, str] | None:
@@ -181,6 +182,22 @@ def collect_watch_files(root: Path, env_paths: list[Path] | None = None) -> dict
             files[path] = path.stat().st_mtime_ns
         except FileNotFoundError:
             continue
+    frontend_root = root / "frontend"
+    for relative in FRONTEND_WATCH_FILES:
+        path = frontend_root / relative
+        try:
+            files[path] = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+    source_root = frontend_root / "src"
+    if source_root.is_dir():
+        for path in source_root.rglob("*"):
+            if not path.is_file():
+                continue
+            try:
+                files[path] = path.stat().st_mtime_ns
+            except FileNotFoundError:
+                continue
     return files
 
 

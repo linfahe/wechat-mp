@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import hmac
-import html
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from app.auth import SessionManager
 from app.config import Settings
 from app.db import Database
+from app.frontend import frontend_dist
 from app.service import DraftService
 
 
@@ -21,20 +20,12 @@ class AppState:
         self.settings = settings
         self.database = Database(settings.database_path)
         self.draft_service = DraftService(settings, self.database)
-        self.template_dir = Path(__file__).parent / "templates"
-        self.static_path = Path(__file__).parent / "static"
+        self.frontend_path = frontend_dist()
         self.sessions = SessionManager(settings.session_secret)
 
 
 def json_bytes(data: dict[str, Any]) -> bytes:
     return json.dumps(data, ensure_ascii=False).encode("utf-8")
-
-
-def render_file(path: Path, replacements: dict[str, str] | None = None) -> bytes:
-    content = path.read_text(encoding="utf-8")
-    for key, value in (replacements or {}).items():
-        content = content.replace("{{" + key + "}}", value)
-    return content.encode("utf-8")
 
 
 def make_handler(state: AppState):
@@ -80,40 +71,29 @@ def make_handler(state: AppState):
                 self.send_redirect("/login")
             return None
 
-        def render_login(self, error: str = "", status: int = 200) -> None:
-            self.send_bytes(
-                render_file(state.template_dir / "login.html", {"ERROR": html.escape(error)}),
-                "text/html; charset=utf-8",
-                status,
-            )
-
-        def render_app_page(self, page: str, username: str) -> None:
-            page_names = {
-                "dashboard": ("微信公众号工作台", "dashboard_content.html"),
-                "drafts": ("草稿箱", "drafts_content.html"),
-                "writing": ("AI 写作", "writing_content.html"),
-                "publishing": ("发布管理", "publishing_content.html"),
-                "settings": ("系统设置", "settings_content.html"),
-            }
-            title, content_name = page_names[page]
-            active = {
-                "DASHBOARD_ACTIVE": "active" if page == "dashboard" else "",
-                "DRAFTS_ACTIVE": "active" if page == "drafts" else "",
-                "WRITING_ACTIVE": "active" if page == "writing" else "",
-                "PUBLISHING_ACTIVE": "active" if page == "publishing" else "",
-                "SETTINGS_ACTIVE": "active" if page == "settings" else "",
-            }
-            content = render_file(state.template_dir / content_name).decode("utf-8")
-            replacements = {
-                **active,
-                "PAGE_TITLE": html.escape(title),
-                "USERNAME": html.escape(username),
-                "CONTENT": content,
-            }
-            self.send_bytes(
-                render_file(state.template_dir / "layout.html", replacements),
-                "text/html; charset=utf-8",
-            )
+        def serve_frontend(self, relative_path: str = "index.html") -> None:
+            target = (state.frontend_path / relative_path).resolve()
+            root = state.frontend_path.resolve()
+            if root not in target.parents and target != root:
+                self.send_json({"ok": False, "message": "Not found"}, 404)
+                return
+            if not target.is_file():
+                self.send_json(
+                    {
+                        "ok": False,
+                        "message": "前端构建产物不存在，请运行 npm --prefix frontend run build",
+                    },
+                    503,
+                )
+                return
+            content_type = "text/html; charset=utf-8"
+            if target.suffix == ".css":
+                content_type = "text/css; charset=utf-8"
+            elif target.suffix == ".js":
+                content_type = "application/javascript; charset=utf-8"
+            elif target.suffix == ".svg":
+                content_type = "image/svg+xml"
+            self.send_bytes(target.read_bytes(), content_type, headers={"Cache-Control": "no-cache"})
 
         def do_GET(self) -> None:
             path = urlparse(self.path).path
@@ -121,19 +101,18 @@ def make_handler(state: AppState):
                 self.send_json({"ok": True, "service": "wechat-mp"})
                 return
             if path == "/login":
-                username = self.current_user()
-                if username:
+                if self.current_user():
                     self.send_redirect("/dashboard")
                 else:
-                    self.render_login()
+                    self.serve_frontend()
                 return
             if path == "/logout":
                 token = state.sessions.read_cookie(self.headers.get("Cookie"))
                 state.sessions.destroy(token)
                 self.send_redirect("/login", {"Set-Cookie": state.sessions.clear_cookie()})
                 return
-            if path.startswith("/static/"):
-                self.serve_static(path.removeprefix("/static/"))
+            if path.startswith("/assets/"):
+                self.serve_frontend(path.removeprefix("/"))
                 return
             if path == "/":
                 self.send_redirect("/dashboard" if self.current_user() else "/login")
@@ -147,9 +126,8 @@ def make_handler(state: AppState):
                 "/settings": "settings",
             }.get(path)
             if page:
-                username = self.require_auth()
-                if username:
-                    self.render_app_page(page, username)
+                if self.require_auth():
+                    self.serve_frontend()
                 return
 
             if path.startswith("/api/"):
@@ -175,26 +153,22 @@ def make_handler(state: AppState):
                     return
             self.send_json({"ok": False, "message": "Not found"}, 404)
 
-        def serve_static(self, relative_path: str) -> None:
-            target = (state.static_path / relative_path).resolve()
-            if state.static_path.resolve() not in target.parents or not target.is_file():
-                self.send_json({"ok": False, "message": "Not found"}, 404)
-                return
-            content_type = "text/plain; charset=utf-8"
-            if target.suffix == ".css":
-                content_type = "text/css; charset=utf-8"
-            elif target.suffix == ".js":
-                content_type = "application/javascript; charset=utf-8"
-            self.send_bytes(target.read_bytes(), content_type)
-
         def read_body(self) -> bytes:
             length = int(self.headers.get("Content-Length", "0"))
             return self.rfile.read(length) if length else b""
 
         def do_POST(self) -> None:
             path = urlparse(self.path).path
-            if path == "/login":
+            if path in {"/login", "/api/login"}:
                 self.handle_login()
+                return
+            if path in {"/logout", "/api/logout"}:
+                token = state.sessions.read_cookie(self.headers.get("Cookie"))
+                state.sessions.destroy(token)
+                self.send_json(
+                    {"ok": True},
+                    headers={"Set-Cookie": state.sessions.clear_cookie()},
+                )
                 return
             if path != "/api/wechat/drafts/batchget":
                 self.send_json({"ok": False, "message": "Not found"}, 404)
@@ -236,7 +210,7 @@ def make_handler(state: AppState):
                 if "application/json" in content_type:
                     self.send_json({"ok": False, "message": message}, 401)
                 else:
-                    self.render_login(message, 401)
+                    self.send_redirect("/login")
                 return
             token = state.sessions.create(username)
             cookie = state.sessions.build_cookie(token)

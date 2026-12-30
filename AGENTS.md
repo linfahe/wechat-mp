@@ -41,9 +41,13 @@
 
 负责微信公众号接口客户端。接口 URL、请求体、令牌和微信错误码集中维护在这里。
 
-### `app/web.py` 和 `app/templates/`
+### `app/web.py`
 
 负责本地页面和 JSON API。页面只处理展示与交互，不能直接拼接微信接口请求。
+
+### frontend/
+
+负责 React + Ant Design 页面、路由和 API 调用封装。构建产物写入 frontend/dist，由 Python 单端口服务提供。前端不得读取凭证或直接调用微信接口。
 
 ### `scripts/`
 
