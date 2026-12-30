@@ -1,0 +1,4 @@
+# The starter currently runs with Python standard library only.
+# These optional packages can be used when the project grows into a richer API/UI.
+python-dotenv>=1.0.0
+

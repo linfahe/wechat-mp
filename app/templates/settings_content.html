@@ -1,0 +1,20 @@
+<header>
+  <p class="eyebrow">SYSTEM / SETTINGS</p>
+  <h1>系统设置</h1>
+  <p class="muted">查看当前运行环境和最近的接口调用记录。</p>
+</header>
+<section class="grid two-columns">
+  <article class="card">
+    <h2>运行配置</h2>
+    <div id="config-status" class="status muted">正在读取配置...</div>
+  </article>
+  <article class="card">
+    <h2>安全提示</h2>
+    <p class="hint">请在 .env 中设置独立的 APP_PASSWORD 和较长的 APP_SESSION_SECRET。当前会话保存在内存中，服务重启后需要重新登录。</p>
+  </article>
+</section>
+<section class="card">
+  <div class="section-heading"><h2>最近接口调用</h2><button id="refresh-logs" class="secondary">刷新</button></div>
+  <div id="logs" class="table-wrap"><p class="muted">正在加载...</p></div>
+</section>
+

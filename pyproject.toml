@@ -1,0 +1,15 @@
+[project]
+name = "wechat-mp"
+version = "0.1.0"
+description = "微信公众号 AI 写作、草稿管理与发布基础框架"
+requires-python = ">=3.11"
+dependencies = ["python-dotenv>=1.0.0"]
+
+[project.scripts]
+wechat-mp = "app.main:main"
+wechat-mp-check = "scripts.check_draft_permission:main"
+wechat-mp-local = "scripts.local_runner:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+

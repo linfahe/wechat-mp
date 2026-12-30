@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 微信公众号工作台</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <p class="eyebrow">WECHAT MP / LOCAL</p>
+    <h1>登录工作台</h1>
+    <p class="muted">登录后管理草稿、AI 写作和发布流程。</p>
+    <form method="post" action="/login" class="login-form">
+      <label>用户名<input name="username" autocomplete="username" required autofocus></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">登录</button>
+    </form>
+    <p class="login-error">{{ERROR}}</p>
+    <p class="hint">账号配置在项目根目录的 .env 文件中。</p>
+  </main>
+</body>
+</html>
+

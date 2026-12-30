@@ -1,0 +1,33 @@
+<header>
+  <p class="eyebrow">WECHAT MP / FOUNDATION</p>
+  <h1>工作台</h1>
+  <p class="muted">先验证草稿箱接口权限，再逐步接入 AI 写作、排版和发布流程。</p>
+</header>
+
+<section class="grid two-columns">
+  <article class="card">
+    <h2>连接状态</h2>
+    <div id="config-status" class="status muted">正在读取配置...</div>
+    <p class="hint">凭证仅从服务端 .env 读取，页面不会展示 AppSecret。</p>
+  </article>
+  <article class="card">
+    <h2>草稿箱权限验证</h2>
+    <form id="check-form">
+      <label>offset <input name="offset" type="number" min="0" value="0"></label>
+      <label>count <input name="count" type="number" min="1" max="20" value="1"></label>
+      <label class="checkbox"><input name="no_content" type="checkbox" checked> 不返回正文内容</label>
+      <button type="submit">调用 draft/batchget</button>
+    </form>
+  </article>
+</section>
+
+<section class="card result-card">
+  <div class="section-heading"><h2>本次结果</h2><span id="result-badge" class="badge">等待调用</span></div>
+  <pre id="result">点击上方按钮开始验证。</pre>
+</section>
+
+<section class="card">
+  <div class="section-heading"><h2>已保存草稿</h2><button id="refresh-local" class="secondary">刷新</button></div>
+  <div id="drafts" class="table-wrap"><p class="muted">暂无本地记录。</p></div>
+</section>
+
