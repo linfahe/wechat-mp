@@ -16,7 +16,7 @@
 - AI 模型管理：支持 OpenAI 兼容、Anthropic、Gemini 与本地 Ollama 等多协议模型配置（接口地址、模型标识、API Key 脱敏存储、默认模型、启用开关、超时/温度/自定义请求头与连通性测试）
 - AI 写作工作台：选择模型生成文章提纲、一键创作结构化公众号文章、按指令 AI 润色改写、AI 审校与人工确认、多套微信公众号内联排版主题与 375px 手机预览、任务执行审计追踪，以及人工确认后一键提交/更新到微信公众号草稿箱
 - SQLite 保存草稿快照（含多图文与正文缓存）、模型配置、写作文章/任务历史和脱敏接口调用日志
-- CLI 权限检查脚本
+- CLI 草稿接口诊断与同步脚本
 - 发布管理、系统设置页面与 Agent 开发规范/提示词模板
 
 ## 快速开始
@@ -129,7 +129,15 @@ flowchart TD
 | 拓展：`draft/count` + `draft/batchget` | `POST /api/wechat/drafts/sync` | 一键分页全量同步微信草稿到本地 SQLite，可选清理已失效缓存 |
 | 本地缓存检索 | `GET /api/drafts/local` / `GET /api/drafts/local/detail` | 支持关键词搜索本地草稿与读取详情 |
 
-在项目根目录运行 `python3 scripts/check_draft_permission.py` 验证草稿批量获取权限。
+CLI 诊断脚本支持：
+
+```bash
+python3 scripts/check_draft_permission.py                     # 验证 draft/batchget
+python3 scripts/check_draft_permission.py --only-count        # 调用 draft/count
+python3 scripts/check_draft_permission.py --check-switch      # 调用 draft/switch?checkonly=1
+python3 scripts/check_draft_permission.py --media-id MEDIA_ID # 调用 draft/get
+python3 scripts/check_draft_permission.py --sync-all --with-content  # 全量同步含正文
+```
 
 请求成功会保存草稿快照和脱敏后的调用日志（自动过滤 `access_token`、`AppSecret`、`Cookie` 等敏感字段）。请求失败会保留微信 `errcode`、`errmsg`，并提示常见的权限、AppID、令牌、素材 ID、字数限制和 IP 白名单问题。
 
