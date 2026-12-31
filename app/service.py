@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 from typing import Any, Callable
 
@@ -39,15 +40,43 @@ from app.llm import (
     validate_model_payload,
 )
 from app.wechat.client import (
+    MAX_ARTICLE_IMAGE_BYTES,
     WechatApiError,
     WechatClient,
     get_error_hint,
     normalize_draft_article,
+    validate_article_png,
 )
 
 
 SYNC_PAGE_SIZE = 20
 MAX_SYNC_PAGES = 100
+
+
+def _decode_diagrams(diagrams: list[dict[str, Any]], images: Any) -> dict[str, bytes]:
+    if not isinstance(images, dict) or set(images) != {d["id"] for d in diagrams}:
+        raise ValueError("Mermaid 图片缺失或与正文不符，请刷新手机排版预览")
+    decoded: dict[str, bytes] = {}
+    for diagram in diagrams:
+        key = diagram["id"]
+        prefix = f"第 {diagram['line']} 行的 Mermaid 图表"
+        if diagram["error"]:
+            raise ValueError(f"{prefix}，{diagram['error']}")
+        if key in decoded:
+            continue
+        encoded = images[key]
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_ARTICLE_IMAGE_BYTES + 2) // 3):
+            raise ValueError(f"{prefix} 需要小于 1 MB 的 PNG")
+        try:
+            png = base64.b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise ValueError(f"{prefix} 的 Base64 编码无效") from exc
+        try:
+            validate_article_png(png)
+        except ValueError as exc:
+            raise ValueError(f"{prefix}，{exc}") from exc
+        decoded[key] = png
+    return decoded
 
 
 class DraftService:
@@ -162,6 +191,23 @@ class DraftService:
             "draft": draft,
             "message": f"已从微信获取草稿详情（共 {len(result.news_item)} 篇子文章）",
         }
+
+    def upload_article_image(self, png: bytes, task_id: int, line: int) -> dict[str, Any]:
+        operation = "media.uploadimg"
+        metadata = {"task_id": task_id, "line": line, "bytes": len(png)}
+        if not self.settings.has_wechat_credentials:
+            return self._missing_credentials_result(operation, metadata)
+        try:
+            url = self._get_client().upload_article_image(png)
+        except (WechatApiError, ValueError) as exc:
+            code = exc.error_code if isinstance(exc, WechatApiError) else None
+            # Never echo a multipart body, token-bearing URL or remote error body.
+            reason = get_error_hint(code) or "请检查微信接口权限、网络和图片格式"
+            message = f"第 {line} 行的 Mermaid 图片上传失败，{reason}。未提交草稿"
+            self.database.log_request(operation, False, metadata, error_code=code, error_message=message)
+            return {"ok": False, "stage": "mermaid_upload", "error_code": code or "UPLOAD_FAILED", "message": message}
+        self.database.log_request(operation, True, metadata)
+        return {"ok": True, "url": url}
 
     def add_draft(self, articles: list[dict[str, Any]]) -> dict[str, Any]:
         request_data = {"article_count": len(articles) if isinstance(articles, list) else 0}
@@ -853,12 +899,26 @@ class WritingService:
             "message": f"已恢复到 v{revision['version_number']}（已记录为新版本 v{next_version}）",
         }
 
-    def render_html(self, markdown_text: str, theme: str = "wechat_clean", subtitle: str = "") -> dict[str, Any]:
-        rendered = render_wechat_html(markdown_text, theme=theme, subtitle=subtitle)
+    def render_html(
+        self, markdown_text: str, theme: str = "wechat_clean", subtitle: str = "", content_html: str = ""
+    ) -> dict[str, Any]:
+        diagrams: list[dict[str, Any]] = []
+        rendered = render_wechat_html(markdown_text, theme=theme, subtitle=subtitle, mermaid_diagrams=diagrams)
+        if content_html.strip():
+            markers: list[str] = []
+            custom = sanitize_wechat_html(content_html, mermaid_ids=markers)
+            if markers == [d["id"] for d in diagrams]:
+                rendered = custom
+            else:
+                # Upgrade unmodified pre-Mermaid HTML, but never overwrite manual edits silently.
+                legacy = render_wechat_html(markdown_text, theme=theme, subtitle=subtitle, render_mermaid=False)
+                if markers or custom != sanitize_wechat_html(legacy):
+                    raise ValueError("Mermaid 标记与正文不一致，请核对自定义 HTML 或点击「从 Markdown 覆盖生成」")
         return {
             "ok": True,
             "theme": theme,
             "content_html": rendered,
+            "mermaid_diagrams": diagrams,
             "char_count": len(rendered),
             "byte_size": len(rendered.encode("utf-8")),
         }
@@ -1809,8 +1869,7 @@ class WritingService:
         if article is None:
             return {"ok": False, "stage": "local_db", "message": "未找到该写作文章"}
 
-        confirmed = bool(payload.get("confirmed", False))
-        if not confirmed:
+        if payload.get("confirmed") is not True:
             return {
                 "ok": False,
                 "stage": "confirmation",
@@ -1837,16 +1896,9 @@ class WritingService:
         theme = str(payload.get("theme") or article["theme"] or "wechat_clean").strip() or "wechat_clean"
 
         raw_html = str(payload.get("content_html") if "content_html" in payload else article["content_html"]).strip()
-        if raw_html:
-            content_html = sanitize_wechat_html(raw_html)
-        elif article["content_markdown"].strip():
-            content_html = render_wechat_html(article["content_markdown"], theme=theme, subtitle=article["subtitle"])
-        else:
-            content_html = ""
-
         if not title:
             return {"ok": False, "stage": "validation", "message": "文章标题不能为空"}
-        if not content_html:
+        if not raw_html and not article["content_markdown"].strip():
             return {"ok": False, "stage": "validation", "message": "文章正文不能为空"}
         if not thumb_media_id:
             return {
@@ -1854,6 +1906,22 @@ class WritingService:
                 "stage": "validation",
                 "message": "提交微信图文草稿必须填写封面永久素材 ID（thumb_media_id）",
             }
+
+        mode = str(payload.get("mode") or "add").strip().lower()
+        target_media_id = str(payload.get("wechat_media_id") or article["wechat_media_id"] or "").strip()
+        if mode not in ("add", "update"):
+            return {"ok": False, "stage": "validation", "message": "提交方式必须是 add 或 update"}
+        if mode == "update" and not target_media_id:
+            return {"ok": False, "stage": "validation", "message": "当前文章尚未关联微信草稿 media_id，请使用新建模式"}
+        try:
+            layout = self.render_html(article["content_markdown"], theme, article["subtitle"], raw_html)
+            content_html = layout["content_html"]
+            diagrams = layout["mermaid_diagrams"]
+            images = _decode_diagrams(diagrams, payload.get("mermaid_images", {}))
+        except ValueError as exc:
+            return {"ok": False, "stage": "mermaid_validation", "error_code": "INVALID_DIAGRAM", "message": str(exc)}
+        if not content_html:
+            return {"ok": False, "stage": "validation", "message": "文章正文不能为空"}
 
         draft_article: dict[str, Any] = {
             "article_type": "news",
@@ -1870,10 +1938,10 @@ class WritingService:
         if content_source_url:
             draft_article["content_source_url"] = content_source_url
 
-        mode = str(payload.get("mode") or "add").strip().lower()
-        target_media_id = str(payload.get("wechat_media_id") or article["wechat_media_id"] or "").strip()
-        if mode == "update" and not target_media_id:
-            return {"ok": False, "stage": "validation", "message": "当前文章尚未关联微信草稿 media_id，请使用新建模式"}
+        try:
+            normalize_draft_article(draft_article)
+        except ValueError as exc:
+            return {"ok": False, "stage": "validation", "message": str(exc)}
 
         task_id = self.database.create_writing_task(
             article_id=article_id,
@@ -1887,15 +1955,29 @@ class WritingService:
                 "thumb_media_id": thumb_media_id,
                 "target_media_id": target_media_id if mode == "update" else "",
                 "confirmed_by": username,
+                "mermaid_images": len(images),
             },
             status="running",
         )
 
         started = time.monotonic()
-        if mode == "update":
-            draft_result = self.draft_service.update_draft(target_media_id, 0, draft_article)
+        urls: dict[str, str] = {}
+        for diagram in diagrams:
+            key = diagram["id"]
+            if key in urls:
+                continue
+            draft_result = self.draft_service.upload_article_image(images[key], task_id, diagram["line"])
+            if not draft_result["ok"]:
+                break
+            urls[key] = draft_result["url"]
         else:
-            draft_result = self.draft_service.add_draft([draft_article])
+            # Keep the editable template in writing_articles. Only the WeChat copy gets remote URLs.
+            if urls:
+                draft_article["content"] = sanitize_wechat_html(content_html, mermaid_urls=urls)
+            if mode == "update":
+                draft_result = self.draft_service.update_draft(target_media_id, 0, draft_article)
+            else:
+                draft_result = self.draft_service.add_draft([draft_article])
         duration_ms = max(0, int((time.monotonic() - started) * 1000))
 
         if not draft_result.get("ok"):
@@ -1935,10 +2017,12 @@ class WritingService:
         self.database.finish_writing_task(
             task_id,
             status="completed",
-            output_data={"mode": mode, "media_id": saved_media_id},
+            output_data={"mode": mode, "media_id": saved_media_id, "uploaded_images": len(urls)},
             duration_ms=duration_ms,
         )
         action_label = "已更新微信草稿箱原草稿" if mode == "update" else "已成功提交到微信公众号草稿箱"
+        if urls:
+            action_label += f"，已上传 {len(urls)} 张 Mermaid 图片"
         return {
             "ok": True,
             "stage": "wechat_api",

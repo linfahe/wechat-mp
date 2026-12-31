@@ -392,6 +392,13 @@ export interface CoverPromptGenerateResult extends WechatActionResult {
   tasks?: WritingTask[]
 }
 
+export interface MermaidDiagram {
+  id: string
+  source: string
+  line: number
+  error: string
+}
+
 export interface WritingSubmitResult extends WechatActionResult {
   mode?: 'add' | 'update'
   media_id?: string
@@ -521,8 +528,10 @@ export const api = {
       'writing/revisions/restore',
       { body: { article_id: articleId, revision_id: revisionId } },
     ),
-  renderWritingHtml: (payload: { content_markdown: string; theme: string; subtitle?: string }) =>
-    request<{ content_html: string; char_count: number; byte_size: number }>('writing/render-html', { body: payload }),
+  renderWritingHtml: (payload: { content_markdown: string; theme: string; subtitle?: string; content_html?: string }) =>
+    request<{ content_html: string; char_count: number; byte_size: number; mermaid_diagrams: MermaidDiagram[] }>(
+      'writing/render-html', { body: payload },
+    ),
   generateWritingOutline: (payload: Record<string, unknown>) =>
     request<WritingActionResult>('writing/outline', { body: payload }),
   generateWritingArticle: (payload: Record<string, unknown>) =>
@@ -588,6 +597,7 @@ export const api = {
     need_open_comment?: boolean
     only_fans_can_comment?: boolean
     content_html?: string
+    mermaid_images?: Record<string, string>
     theme?: string
   }) => request<WritingSubmitResult>('writing/submit-draft', { body: payload }),
 }

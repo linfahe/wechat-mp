@@ -460,7 +460,9 @@ def make_handler(state: AppState):
                     markdown = str(payload.get("content_markdown") or "")
                     theme = str(payload.get("theme") or "wechat_clean")
                     subtitle = str(payload.get("subtitle") or "")
-                    result = state.writing_service.render_html(markdown, theme=theme, subtitle=subtitle)
+                    result = state.writing_service.render_html(
+                        markdown, theme=theme, subtitle=subtitle, content_html=str(payload.get("content_html") or "")
+                    )
                 elif path == "/api/writing/outline":
                     result = state.writing_service.generate_outline(payload, username)
                 elif path == "/api/writing/generate":

@@ -19,6 +19,7 @@ import {
   type WritingArticle, type WritingMeta, type WritingOutlineData,
   type WritingOutlineSection, type WritingRevision, type WritingTask,
 } from './api'
+import { hasMermaid, useMermaid } from './useMermaid'
 
 interface ArticleEditorState {
   draft_name: string
@@ -37,6 +38,7 @@ interface ArticleEditorState {
   outline: WritingOutlineSection[]
   content_markdown: string
   content_html: string
+  autoLayout?: boolean
   theme: string
   cover_prompt: string
   thumb_media_id: string
@@ -309,6 +311,7 @@ export function Writing() {
   const [submitModalOpen, setSubmitModalOpen] = useState(false)
   const [submitMode, setSubmitMode] = useState<'add' | 'update'>('add')
   const [submitConfirmed, setSubmitConfirmed] = useState(false)
+  const [submitImages, setSubmitImages] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const [submitResult, setSubmitResult] = useState<{ media_id: string; message: string } | null>(null)
 
@@ -383,7 +386,11 @@ export function Writing() {
     }
   }, [urlArticleId, loadArticleDetail])
 
-  const htmlByteSize = useMemo(() => new TextEncoder().encode(form.content_html).length, [form.content_html])
+  const layout = useMermaid(form)
+  const revisionLayout = useMermaid(previewRevision)
+  const html = form.autoLayout ? layout.template : form.content_html
+  const htmlByteSize = useMemo(() => new TextEncoder().encode(html).length, [html])
+  const diagramCount = Object.keys(layout.images).length
   const markdownCharCount = useMemo(() => form.content_markdown.replace(/\s+/g, '').length, [form.content_markdown])
   const isBusyAI =
     generatingOutline || generatingArticle || rewriting || reviewing || generatingTitle || generatingDigest || generatingCover
@@ -461,7 +468,7 @@ export function Writing() {
       style_constraints: form.style_constraints,
       outline: form.outline,
       content_markdown: form.content_markdown,
-      content_html: form.content_html,
+      content_html: html,
       theme: form.theme,
       model_id: selectedModelId ?? activeArticle.model_id,
       cover_prompt: form.cover_prompt,
@@ -484,7 +491,7 @@ export function Writing() {
     try {
       const res = await api.updateWritingArticle(
         buildUpdatePayload({
-          rerender_html: Boolean(options.rerenderHtml),
+          rerender_html: Boolean(options.rerenderHtml || (form.autoLayout && !html && form.content_markdown.trim())),
           save_snapshot: Boolean(options.saveSnapshot),
           snapshot_note: options.snapshotNote,
         }),
@@ -526,7 +533,7 @@ export function Writing() {
         theme,
         subtitle: form.subtitle,
       })
-      setForm(prev => ({ ...prev, theme, content_html: res.content_html }))
+      setForm(prev => ({ ...prev, theme, content_html: res.content_html, autoLayout: false }))
       if (activeArticle) {
         const saved = await api.updateWritingArticle({
           id: activeArticle.id,
@@ -884,16 +891,21 @@ export function Writing() {
   }
 
   async function openSubmitModal() {
+    if (layout.pending || layout.error) {
+      messageApi.warning(layout.error || '请等待图表生成完成')
+      return
+    }
     if (!form.title.trim()) {
       messageApi.warning('提交前请先填写或用 AI 生成文章标题')
       return
     }
-    if (!form.content_html.trim() && !form.content_markdown.trim()) {
+    if (!html.trim() && !form.content_markdown.trim()) {
       messageApi.warning('提交前请先创作或填写文章正文')
       return
     }
-    const ensured = await saveCurrentArticle({ rerenderHtml: !form.content_html.trim(), silent: true })
+    const ensured = await saveCurrentArticle({ rerenderHtml: !html.trim(), silent: true })
     if (!ensured) return
+    setSubmitImages(layout.images)
     setSubmitMode(ensured.wechat_media_id ? 'update' : 'add')
     setSubmitConfirmed(false)
     setSubmitResult(null)
@@ -924,6 +936,7 @@ export function Writing() {
         need_open_comment: form.need_open_comment,
         only_fans_can_comment: form.only_fans_can_comment,
         content_html: form.content_html,
+        mermaid_images: submitImages,
         theme: form.theme,
       })
       if (res.article) {
@@ -1498,7 +1511,7 @@ export function Writing() {
             <Button
               type="primary"
               icon={<CloudUploadOutlined />}
-              disabled={isBusyAI || (!form.content_html.trim() && !hasExistingContent)}
+              disabled={isBusyAI || saving || renderingHtml || layout.pending || !!layout.error || (!html.trim() && !hasExistingContent)}
               onClick={openSubmitModal}
             >
               提交到草稿箱
@@ -1982,6 +1995,19 @@ export function Writing() {
                 />
               </div>
 
+              {layout.error ? (
+                <Alert showIcon type="error" title="图表未生成，暂时无法提交" description={layout.error} />
+              ) : layout.pending ? (
+                <Space size={8}><Spin size="small" /><span className="field-hint">正在本地生成排版预览…</span></Space>
+              ) : diagramCount > 0 && (
+                <Space wrap size={6}>
+                  <Tag color="success" icon={<PictureOutlined />}>{diagramCount} 张 PNG 已就绪</Tag>
+                  <span className="field-hint">编辑 Markdown 会更新排版，确认提交后上传图片。</span>
+                  {rightTab !== 'preview' && (
+                    <Button type="link" size="small" onClick={() => setRightTab('preview')}>查看图表</Button>
+                  )}
+                </Space>
+              )}
               <Tabs
                 activeKey={rightTab}
                 onChange={key => setRightTab(key as typeof rightTab)}
@@ -1993,7 +2019,7 @@ export function Writing() {
                       <div className="editor-fields">
                         <div className="field-label-row">
                           <span className="field-hint">
-                            正文约 {markdownCharCount} 字（支持 ## 标题、**加粗**、&gt; 引用、列表、代码块）
+                            正文约 {markdownCharCount} 字（支持标题、加粗、引用、列表、代码块和 Mermaid 图表）
                           </span>
                           <Space size={8}>
                             <Button
@@ -2010,7 +2036,15 @@ export function Writing() {
                           rows={18}
                           className="writing-markdown-area"
                           value={form.content_markdown}
-                          onChange={e => setForm(prev => ({ ...prev, content_markdown: e.target.value }))}
+                          onChange={e => {
+                            const markdown = e.target.value
+                            setForm(prev => ({
+                              ...prev,
+                              content_markdown: markdown,
+                              autoLayout: prev.autoLayout || hasMermaid(markdown) || hasMermaid(prev.content_markdown)
+                                || prev.content_html.includes('data-mermaid='),
+                            }))
+                          }}
                           placeholder="在左侧完善 Idea 并点击「AI 创作初稿」，或直接在此编写/微调 Markdown 正文…"
                         />
                       </div>
@@ -2045,7 +2079,7 @@ export function Writing() {
                             title="微信公众号手机排版预览"
                             className="phone-iframe"
                             sandbox=""
-                            srcDoc={buildPhonePreviewDoc(form.title, form.author, form.content_html)}
+                            srcDoc={buildPhonePreviewDoc(form.title, form.author, layout.preview)}
                           />
                         </div>
                       </div>
@@ -2058,7 +2092,8 @@ export function Writing() {
                       <div className="editor-fields">
                         <div className="field-label-row">
                           <span className="field-hint">
-                            提交至微信草稿箱的实际内联样式 HTML（{form.content_html.length} 字符 · {(htmlByteSize / 1024).toFixed(1)} KB）
+                            微信 HTML（{html.length} 字符 · {(htmlByteSize / 1024).toFixed(1)} KB）
+                            {html.includes('data-mermaid=') && ' 请保留 data-mermaid 标记，提交时将替换为微信图片地址。'}
                           </span>
                           <Button size="small" icon={<SyncOutlined />} loading={renderingHtml} onClick={() => handleRerenderHtml()}>
                             从 Markdown 覆盖生成
@@ -2067,8 +2102,9 @@ export function Writing() {
                         <Input.TextArea
                           rows={18}
                           className="code-textarea"
-                          value={form.content_html}
-                          onChange={e => setForm(prev => ({ ...prev, content_html: e.target.value }))}
+                          value={html}
+                          readOnly={!!form.autoLayout && layout.pending}
+                          onChange={e => setForm(prev => ({ ...prev, content_html: e.target.value, autoLayout: false }))}
                           placeholder="这里将显示用于提交微信草稿箱的内联样式 HTML"
                         />
                       </div>
@@ -2646,11 +2682,13 @@ export function Writing() {
             {previewRevision.note && <Alert type="info" showIcon title={previewRevision.note} />}
             <div><strong>标题：</strong>{previewRevision.title || '无标题'}</div>
             {previewRevision.digest && <div><strong>摘要：</strong>{previewRevision.digest}</div>}
+            {revisionLayout.pending && <Spin size="small" />}
+            {revisionLayout.error && <Alert type="error" showIcon title={revisionLayout.error} />}
             <iframe
               title="历史版本预览"
               className="preview-frame preview-frame-tall"
               sandbox=""
-              srcDoc={buildPhonePreviewDoc(previewRevision.title, form.author, previewRevision.content_html)}
+              srcDoc={buildPhonePreviewDoc(previewRevision.title, form.author, revisionLayout.preview)}
             />
           </div>
         )}
@@ -2661,7 +2699,7 @@ export function Writing() {
         title="提交到微信公众号草稿箱"
         open={submitModalOpen}
         width={640}
-        onCancel={() => setSubmitModalOpen(false)}
+        onCancel={() => { if (!submitting) setSubmitModalOpen(false) }}
         footer={
           submitResult ? (
             <Space>
@@ -2672,7 +2710,7 @@ export function Writing() {
             </Space>
           ) : (
             <Space>
-              <Button onClick={() => setSubmitModalOpen(false)}>取消</Button>
+              <Button disabled={submitting} onClick={() => setSubmitModalOpen(false)}>取消</Button>
               <Button
                 type="primary"
                 icon={<CloudUploadOutlined />}
@@ -2729,6 +2767,16 @@ export function Writing() {
                   </Tag>
                   <Tag color={reviewInfo.color}>审校状态：{reviewInfo.label}</Tag>
                 </Space>
+                {Object.keys(submitImages).length > 0 && (
+                  <div className="mermaid-confirm">
+                    <div className="field-hint">确认后将上传以下 {Object.keys(submitImages).length} 张 PNG，重复图表只上传一次。</div>
+                    <div className="mermaid-thumbnails">
+                      {Object.entries(submitImages).map(([id, png], index) => (
+                        <img key={id} alt={`Mermaid 图表 ${index + 1}`} src={`data:image/png;base64,${png}`} />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {activeArticle?.wechat_media_id && (

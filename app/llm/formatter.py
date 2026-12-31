@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -1029,7 +1030,14 @@ def _format_inline_markdown(text: str, palette: dict[str, str]) -> str:
     return escaped
 
 
-def render_wechat_html(markdown_text: str, theme: str = "wechat_clean", subtitle: str = "") -> str:
+def render_wechat_html(
+    markdown_text: str,
+    theme: str = "wechat_clean",
+    subtitle: str = "",
+    *,
+    mermaid_diagrams: list[dict[str, Any]] | None = None,
+    render_mermaid: bool = True,
+) -> str:
     """Render Markdown content into clean, inline-styled WeChat Official Account HTML."""
 
     palette = _THEME_STYLES.get(theme, _THEME_STYLES["wechat_clean"])
@@ -1055,15 +1063,39 @@ def render_wechat_html(markdown_text: str, theme: str = "wechat_clean", subtitle
             continue
 
         # Fenced code block
-        if stripped.startswith("```"):
+        fence = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+        if fence:
+            delimiter, language = fence.groups()
+            start_line = i + 1
             code_lines: list[str] = []
             i += 1
-            while i < total and not lines[i].strip().startswith("```"):
+            while i < total:
+                line = lines[i].strip()
+                if line.startswith(delimiter) and not line.strip(delimiter[0]):
+                    break
                 code_lines.append(lines[i])
                 i += 1
-            if i < total:
+            closed = i < total
+            if closed:
                 i += 1
-            code_body = html.escape("\n".join(code_lines))
+            source = "\n".join(code_lines)
+            if render_mermaid and language.strip().lower() == "mermaid":
+                key = hashlib.sha256(source.encode("utf-8")).hexdigest()
+                error = ""
+                if not closed:
+                    error = "缺少结束标记 " + delimiter
+                elif not source.strip():
+                    error = "图表内容为空"
+                elif len(source) > 50000:
+                    error = "图表超过 50000 字符，请拆分"
+                if mermaid_diagrams is not None:
+                    mermaid_diagrams.append({"id": key, "source": source, "line": start_line, "error": error})
+                html_parts.append(
+                    f'<img data-mermaid="{key}" alt="Mermaid 图表" '
+                    'style="display:block;max-width:100%;height:auto;margin:16px auto;" />'
+                )
+                continue
+            code_body = html.escape(source)
             html_parts.append(
                 f'<pre style="margin:16px 0;padding:14px 16px;background:{palette["code_bg"]};'
                 f'border:1px solid {palette["accent_border"]};border-radius:8px;overflow-x:auto;'
@@ -1153,7 +1185,7 @@ def render_wechat_html(markdown_text: str, theme: str = "wechat_clean", subtitle
             nxt = lines[i].strip()
             if (
                 not nxt
-                or nxt.startswith("```")
+                or nxt.startswith(("```", "~~~"))
                 or nxt.startswith("#")
                 or nxt.startswith(">")
                 or re.fullmatch(r"[-*_]{3,}", nxt)
@@ -1218,8 +1250,10 @@ _ALLOWED_ATTRS = {"style", "src", "alt", "href", "title", "width", "height", "co
 
 
 class _WechatHtmlSanitizer(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, mermaid_ids: list[str] | None, mermaid_urls: dict[str, str] | None) -> None:
         super().__init__(convert_charrefs=False)
+        self.mermaid_ids = mermaid_ids
+        self.mermaid_urls = mermaid_urls
         self.parts: list[str] = []
         self._skip_depth = 0
 
@@ -1231,6 +1265,18 @@ class _WechatHtmlSanitizer(HTMLParser):
         if self._skip_depth > 0 or lower not in _ALLOWED_HTML_TAGS:
             return
         cleaned_attrs: list[str] = []
+        image_attrs = dict(attrs) if lower == "img" else {}
+        if "data-mermaid" in image_attrs:
+            key = image_attrs["data-mermaid"] or ""
+            if not re.fullmatch(r"[a-f0-9]{64}", key):
+                raise ValueError("Mermaid 图片标记无效，请从 Markdown 重新生成排版")
+            if self.mermaid_ids is not None:
+                self.mermaid_ids.append(key)
+            if self.mermaid_urls is None:
+                cleaned_attrs.append(f'data-mermaid="{key}"')
+            else:
+                cleaned_attrs.append(f'src="{html.escape(self.mermaid_urls[key], quote=True)}"')
+            attrs = [(name, val) for name, val in attrs if name != "src"]
         for attr_name, attr_val in attrs:
             name = attr_name.lower().strip()
             if name not in _ALLOWED_ATTRS or name.startswith("on"):
@@ -1276,10 +1322,12 @@ class _WechatHtmlSanitizer(HTMLParser):
         self.parts.append(f"&#{name};")
 
 
-def sanitize_wechat_html(html_text: str) -> str:
+def sanitize_wechat_html(
+    html_text: str, *, mermaid_ids: list[str] | None = None, mermaid_urls: dict[str, str] | None = None
+) -> str:
     """Strip unsafe tags/attributes so HTML submitted to WeChat is clean and safe."""
 
-    sanitizer = _WechatHtmlSanitizer()
+    sanitizer = _WechatHtmlSanitizer(mermaid_ids, mermaid_urls)
     sanitizer.feed(str(html_text or ""))
     sanitizer.close()
     return "".join(sanitizer.parts).strip()

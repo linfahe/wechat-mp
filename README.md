@@ -88,6 +88,31 @@ AI 写作工作台采用「先建草稿文章记录 Idea -> 进入草稿持续�
 - `POST /api/writing/render-html`：支持 4 套微信公众号内联排版主题实时切换并经过白名单 HTML 安全清洗
 - `POST /api/writing/submit-draft`：强制要求 `confirmed=true` 人工确认后调用服务层 `DraftService` 提交新建或更新微信公众号草稿，并记录关联 `wechat_media_id` 与任务日志
 
+### 在正文中使用 Mermaid 图表
+
+在「AI 写作」的「Markdown 正文」里输入或粘贴带语言标记的完整代码块，例如
+
+````markdown
+```mermaid
+flowchart TD
+  A[撰写文章] --> B{人工确认}
+  B -->|通过| C[保存微信草稿]
+  B -->|修改| A
+```
+````
+
+1. 等待「PNG 已就绪」，点击「查看图表」检查手机排版。编辑含图表的 Markdown 会自动同步排版。若要手动调整 HTML，建议先改完 Markdown，再编辑 HTML 并保留 `data-mermaid` 图片标记。
+2. 点击「提交到草稿箱」，核对图片、标题和封面素材 ID。勾选确认并提交后，服务端才会上传正文图片，再新建或更新微信草稿。重复图表每次提交只上传一次。此操作不会群发。
+3. 本地文章及历史版本保留源码，微信草稿和草稿缓存使用微信返回的图片地址。旧版自动排版的 Mermaid 代码块可直接预览。手动改过的旧 HTML 若无法匹配，请先保存快照，再在「微信 HTML」中选择「从 Markdown 覆盖生成」。
+
+前端新增 `mermaid` 依赖，用于在浏览器隔离环境中离线绘图，Canvas 将 SVG 转成白底 PNG。升级时在项目根目录执行 `npm --prefix frontend ci` 和 `npm --prefix frontend run build`。后端只用 Python 标准库。也可自行导出 PNG，直接在微信后台插入图片。
+
+排版接口 `POST /api/writing/render-html` 返回 `content_html` 和按出现顺序排列的 `mermaid_diagrams`，每项包含源码标识 `id`、源码 `source`、起始行 `line` 和格式问题 `error`。提交接口 `POST /api/writing/submit-draft` 接收 `confirmed: true` 和 `mermaid_images`，后者以标识为键、PNG 的纯 Base64 字符串为值。无图文章可省略该字段。
+
+单图须小于 1 MB，浏览器会尝试降低分辨率以适应限制。去重后的图片编码总量最多 8 MB，整个请求最多 10 MB。渲染失败请按提示检查代码块或拆分大图。图片与正文不匹配时返回 `mermaid_validation`，上传失败时返回 `mermaid_upload`，并停止提交。此前已上传成功的图片可能留在微信端，再次提交会重新上传。
+
+微信接口可查阅[上传发表内容中的图片](https://developers.weixin.qq.com/doc/subscription/api/material/permanent/api_uploadimage.html)和[新增草稿](https://developers.weixin.qq.com/doc/subscription/api/draftbox/draftmanage/api_draft_add.html)。
+
 ## 草稿箱接口对接与验证
 
 当前已完整对接微信公众平台草稿箱管理 7 个官方接口，并拓展了全量同步、本地检索、安全预览与确认保护能力：

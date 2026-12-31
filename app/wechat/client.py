@@ -3,24 +3,32 @@
 from __future__ import annotations
 
 import json
+import logging
+import secrets
+import struct
 import threading
 import time
+import zlib
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+
+logger = logging.getLogger(__name__)
 
 VALID_ARTICLE_TYPES = {"news", "newspic"}
 MAX_ARTICLES_PER_DRAFT = 8
 MAX_NEWSPIC_IMAGES = 20
 MAX_CONTENT_BYTES = 1024 * 1024
+MAX_ARTICLE_IMAGE_BYTES = 1024 * 1024
 TOKEN_REFRESH_BUFFER_SECONDS = 120
 
 WECHAT_ERROR_HINTS: dict[int, str] = {
     40001: "access_token 无效，通常是 AppSecret 错误、令牌失效或公众号配置不匹配",
     40007: "不合法的媒体文件 media_id，请确认封面图 thumb_media_id 或图片 image_media_id 为有效的永久素材 ID",
+    40009: "正文图片过大，请将图表拆分后重试",
     40013: "AppID 无效，请确认使用的是目标公众号的 AppID",
     40164: "调用来源 IP 不在公众号平台配置的白名单中",
     42001: "access_token 已过期，请重新获取令牌后重试",
@@ -85,6 +93,32 @@ def get_error_hint(error_code: int | None) -> str:
     if error_code is None:
         return ""
     return WECHAT_ERROR_HINTS.get(error_code, "")
+
+
+def validate_article_png(data: bytes) -> None:
+    """Check the browser's PNG container without inflating untrusted pixel data."""
+    if len(data) >= MAX_ARTICLE_IMAGE_BYTES:
+        raise ValueError("正文 PNG 图片必须小于 1 MB")
+    if not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") or len(data) < 33:
+        raise ValueError("正文图片不是有效的 PNG")
+    width, height = struct.unpack_from(">II", data, 16)
+    if not width or not height or max(width, height) > 8192 or width * height > 16_000_000:
+        raise ValueError("PNG 尺寸无效或图表过大，请拆分")
+    offset = 8
+    has_pixels = False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + size
+        if end + 4 > len(data) or zlib.crc32(data[offset + 4:end]) != struct.unpack_from(">I", data, end)[0]:
+            break
+        if kind == b"IDAT" and size:
+            has_pixels = True
+        if kind == b"IEND":
+            if has_pixels and not size and end + 4 == len(data):
+                return
+            break
+        offset = end + 4
+    raise ValueError("PNG 数据不完整或已损坏")
 
 
 def _parse_flag(value: Any, field_name: str) -> int:
@@ -253,6 +287,7 @@ class WechatClient:
         *,
         query: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        multipart: tuple[str, bytes] | None = None,
     ) -> dict[str, Any]:
         access_token, from_cache = self._acquire_access_token()
         for attempt in range(2):
@@ -262,7 +297,10 @@ class WechatClient:
             url = f"{self.base_url}{path}?{urlencode(params)}"
             headers: dict[str, str] = {}
             data: bytes | None = None
-            if json_body is not None:
+            if multipart is not None:
+                boundary, data = multipart
+                headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+            elif json_body is not None:
                 # WeChat draft APIs explicitly disallow Unicode-escaped Chinese (\uXXXX).
                 data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
                 headers["Content-Type"] = "application/json; charset=utf-8"
@@ -273,10 +311,31 @@ class WechatClient:
                 return self._request_json(request)
             except WechatApiError as exc:
                 if attempt == 0 and from_cache and exc.error_code in (40001, 42001):
+                    logger.info("微信接口 %s 刷新令牌后重试，重试次数 1，错误码 %s", path, exc.error_code)
                     access_token, from_cache = self._acquire_access_token(force_refresh=True)
                     continue
                 raise
         raise WechatApiError("微信接口请求失败")
+
+    def upload_article_image(self, png: bytes) -> str:
+        validate_article_png(png)
+        boundary = "wechat-" + secrets.token_hex(16)
+        body = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="media"; filename="diagram.png"\r\n'
+            'Content-Type: image/png\r\n\r\n'
+        ).encode("ascii") + png + f"\r\n--{boundary}--\r\n".encode("ascii")
+        response = self._authed_request("POST", "/cgi-bin/media/uploadimg", multipart=(boundary, body))
+        url = str(response.get("url") or "").strip()
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or "access_token" in url.lower()
+            or any(ch.isspace() for ch in url)
+        ):
+            raise WechatApiError("微信未返回有效的正文图片 URL")
+        return url
 
     def batch_get_drafts(self, offset: int = 0, count: int = 1, no_content: int = 1) -> DraftBatchResult:
         if offset < 0:
