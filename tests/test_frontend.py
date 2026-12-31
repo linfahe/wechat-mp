@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.frontend import frontend_dist, frontend_root, needs_build
+from app.frontend import frontend_dist, frontend_dist_version, frontend_root, needs_build
 
 
 class FrontendBuildTest(unittest.TestCase):
@@ -18,3 +18,10 @@ class FrontendBuildTest(unittest.TestCase):
             (root / "frontend" / "src").mkdir(parents=True)
             (root / "frontend" / "package.json").write_text("{}", encoding="utf-8")
             self.assertTrue(needs_build(root))
+            self.assertEqual(frontend_dist_version(root), "missing")
+
+            dist = root / "frontend" / "dist"
+            dist.mkdir(parents=True)
+            index = dist / "index.html"
+            index.write_text("<html></html>", encoding="utf-8")
+            self.assertNotEqual(frontend_dist_version(root), "missing")

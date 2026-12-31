@@ -45,6 +45,10 @@
 
 负责本地页面和 JSON API。页面只处理展示与交互，不能直接拼接微信接口请求。
 
+### `app/tunnel.py`
+
+负责 `ngrok` 外网隧道子进程管理、地址解析与密钥脱敏。不得在命令行参数或日志中输出 `NGROK_AUTHTOKEN`。
+
 ### frontend/
 
 负责 React + Ant Design 页面、路由和 API 调用封装。构建产物写入 frontend/dist，由 Python 单端口服务提供。前端不得读取凭证或直接调用微信接口。

@@ -7,13 +7,26 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from app.config import project_root as default_project_root
+
 
 def frontend_root(project_root: Path | None = None) -> Path:
-    return (project_root or Path(__file__).resolve().parent.parent) / "frontend"
+    return (project_root or default_project_root()) / "frontend"
 
 
 def frontend_dist(project_root: Path | None = None) -> Path:
     return frontend_root(project_root) / "dist"
+
+
+def frontend_dist_version(project_root: Path | None = None) -> str:
+    """Return a lightweight version fingerprint for the built frontend bundle."""
+
+    index = frontend_dist(project_root) / "index.html"
+    try:
+        stat = index.stat()
+    except FileNotFoundError:
+        return "missing"
+    return f"{stat.st_mtime_ns}:{stat.st_size}"
 
 
 def _source_files(root: Path) -> list[Path]:
@@ -33,13 +46,15 @@ def needs_build(project_root: Path | None = None) -> bool:
     return any(path.stat().st_mtime_ns > built_at for path in _source_files(root))
 
 
-def ensure_frontend_build(project_root: Path | None = None) -> Path:
-    project_root = (project_root or Path(__file__).resolve().parent.parent).resolve()
-    root = frontend_root(project_root)
-    dist = frontend_dist(project_root)
-    if not needs_build(project_root):
+def ensure_frontend_build(project_root: Path | None = None, *, force: bool = False) -> Path:
+    resolved_root = (project_root or default_project_root()).resolve()
+    root = frontend_root(resolved_root)
+    dist = frontend_dist(resolved_root)
+    if not force and not needs_build(resolved_root):
         return dist
     if os.getenv("FRONTEND_AUTO_BUILD", "1").strip().lower() in {"0", "false", "no"}:
+        if (dist / "index.html").is_file() and force:
+            return dist
         raise RuntimeError(
             "React 前端尚未构建，请运行 'npm --prefix frontend install && npm --prefix frontend run build'"
         )
@@ -58,7 +73,7 @@ def ensure_frontend_build(project_root: Path | None = None) -> Path:
     try:
         subprocess.run(
             [npm, "--prefix", str(root), "run", "build"],
-            cwd=project_root,
+            cwd=resolved_root,
             check=True,
         )
     except subprocess.CalledProcessError as exc:

@@ -7,14 +7,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from app.tunnel import TunnelResult
 from scripts.local_runner import (
     build_parser,
+    classify_watch_changes,
     collect_watch_files,
     find_watch_changes,
+    format_access_banner,
     has_watch_changes,
+    is_web_target,
     load_environment,
     parse_env_line,
     resolve_env_files,
+    resolve_runtime_settings,
     split_target,
 )
 
@@ -40,6 +45,71 @@ class LocalRunnerTest(unittest.TestCase):
 
         explicit_reload_args = build_parser().parse_args(["--reload"])
         self.assertTrue(explicit_reload_args.reload)
+        self.assertIsNone(args.ngrok)
+        self.assertFalse(build_parser().parse_args(["--no-ngrok"]).ngrok)
+        self.assertTrue(build_parser().parse_args(["--ngrok"]).ngrok)
+
+    def test_classify_watch_changes_separates_frontend_backend_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_path = root / ".env"
+            frontend_file = root / "frontend" / "src" / "main.tsx"
+            backend_file = root / "app" / "web.py"
+
+            self.assertEqual(
+                classify_watch_changes([frontend_file], root, [env_path]),
+                (False, False, True),
+            )
+            self.assertEqual(
+                classify_watch_changes([backend_file], root, [env_path]),
+                (True, False, False),
+            )
+            self.assertEqual(
+                classify_watch_changes([env_path], root, [env_path]),
+                (False, True, False),
+            )
+
+    def test_resolve_runtime_settings_uses_dot_env_without_mutating_parent_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "APP_HOST=0.0.0.0\nAPP_PORT=9123\nNGROK_ENABLED=1\nNGROK_URL=https://demo.ngrok.app\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {}, clear=True):
+                settings, loaded, ngrok_enabled = resolve_runtime_settings(root, web_target=True)
+                self.assertEqual(loaded, [root / ".env"])
+                self.assertEqual(settings.port, 9123)
+                self.assertEqual(settings.local_url, "http://127.0.0.1:9123")
+                self.assertEqual(settings.ngrok.url, "https://demo.ngrok.app")
+                self.assertTrue(ngrok_enabled)
+                self.assertNotIn("APP_PORT", os.environ)
+
+                _, _, disabled_for_script = resolve_runtime_settings(root, web_target=False)
+                self.assertFalse(disabled_for_script)
+
+    def test_format_access_banner_prints_local_and_ngrok_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text("APP_PORT=8899\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                settings, loaded, ngrok_enabled = resolve_runtime_settings(root, web_target=True)
+            banner = format_access_banner(
+                settings,
+                loaded,
+                TunnelResult(
+                    ok=True,
+                    public_url="https://demo.ngrok-free.dev",
+                    inspect_url="http://127.0.0.1:4040",
+                ),
+                reload_enabled=True,
+                ngrok_enabled=ngrok_enabled,
+            )
+            self.assertIn("http://127.0.0.1:8899", banner)
+            self.assertIn("https://demo.ngrok-free.dev", banner)
+            self.assertIn("http://127.0.0.1:4040", banner)
+            self.assertTrue(is_web_target("app.main:main"))
+            self.assertFalse(is_web_target("scripts.check_draft_permission:main"))
 
     def test_resolve_env_files_defaults_to_dot_env(self):
         with tempfile.TemporaryDirectory() as tmp:
