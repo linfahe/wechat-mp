@@ -17,7 +17,7 @@ from app.auth import SessionManager
 from app.config import Settings
 from app.db import Database
 from app.frontend import frontend_dist
-from app.service import DraftService
+from app.service import DraftService, ModelService, WritingService
 
 
 DEV_RELOAD_PATH = "/__dev/events"
@@ -56,6 +56,7 @@ SPA_PROTECTED_ROUTES = {
     "/dashboard",
     "/drafts",
     "/writing",
+    "/models",
     "/publishing",
     "/settings",
 }
@@ -71,6 +72,8 @@ class AppState:
         self.settings = settings
         self.database = Database(settings.database_path)
         self.draft_service = DraftService(settings, self.database)
+        self.model_service = ModelService(self.database)
+        self.writing_service = WritingService(settings, self.database, self.model_service, self.draft_service)
         self.frontend_path = frontend_path or frontend_dist()
         self.sessions = SessionManager(settings.session_secret)
         self.dev_reload = settings.dev_reload
@@ -244,6 +247,7 @@ def make_handler(state: AppState):
                 username = self.require_auth(api=True)
                 if not username:
                     return
+                query = parse_qs(urlparse(self.path).query)
                 if path == "/api/config":
                     self.send_json(
                         {
@@ -256,10 +260,75 @@ def make_handler(state: AppState):
                     )
                     return
                 if path == "/api/drafts/local":
-                    self.send_json({"ok": True, "items": state.database.list_drafts()})
+                    try:
+                        limit = max(1, min(200, int(query.get("limit", ["50"])[0])))
+                        offset = max(0, int(query.get("offset", ["0"])[0]))
+                    except ValueError:
+                        self.send_json({"ok": False, "stage": "request", "message": "limit 或 offset 必须是整数"}, 400)
+                        return
+                    keyword = query.get("q", [""])[0]
+                    items = state.database.list_drafts(limit=limit, offset=offset, keyword=keyword)
+                    total = state.database.count_drafts(keyword=keyword)
+                    self.send_json({"ok": True, "items": items, "total": total})
+                    return
+                if path == "/api/drafts/local/detail":
+                    media_id = query.get("media_id", [""])[0].strip()
+                    if not media_id:
+                        self.send_json({"ok": False, "stage": "request", "message": "缺少 media_id 参数"}, 400)
+                        return
+                    draft = state.database.get_draft(media_id)
+                    if draft is None:
+                        self.send_json({"ok": False, "stage": "local_db", "message": "本地缓存中未找到该草稿"}, 404)
+                        return
+                    self.send_json({"ok": True, "draft": draft})
                     return
                 if path == "/api/logs":
-                    self.send_json({"ok": True, "items": state.database.list_logs()})
+                    try:
+                        limit = max(1, min(200, int(query.get("limit", ["30"])[0])))
+                    except ValueError:
+                        self.send_json({"ok": False, "stage": "request", "message": "limit 必须是整数"}, 400)
+                        return
+                    operation = query.get("operation", [""])[0]
+                    self.send_json({"ok": True, "items": state.database.list_logs(limit=limit, operation=operation)})
+                    return
+                if path == "/api/wechat/drafts/count":
+                    result = state.draft_service.get_draft_count()
+                    self.send_json(result, 200 if result.get("ok") else 400)
+                    return
+                if path == "/api/models":
+                    enabled_only = query.get("enabled_only", ["0"])[0] in {"1", "true", "yes"}
+                    self.send_json(state.model_service.list_models(enabled_only=enabled_only))
+                    return
+                if path == "/api/writing/meta":
+                    self.send_json(state.writing_service.get_meta())
+                    return
+                if path == "/api/writing/articles":
+                    try:
+                        limit = max(1, min(200, int(query.get("limit", ["50"])[0])))
+                        offset = max(0, int(query.get("offset", ["0"])[0]))
+                    except ValueError:
+                        self.send_json({"ok": False, "stage": "request", "message": "limit 或 offset 必须是整数"}, 400)
+                        return
+                    keyword = query.get("q", [""])[0]
+                    status_filter = query.get("status", [""])[0]
+                    self.send_json(
+                        state.writing_service.list_articles(
+                            limit=limit,
+                            offset=offset,
+                            keyword=keyword,
+                            status=status_filter,
+                        )
+                    )
+                    return
+                if path == "/api/writing/articles/detail":
+                    raw_id = query.get("id", [""])[0].strip()
+                    try:
+                        article_id = int(raw_id)
+                    except ValueError:
+                        self.send_json({"ok": False, "stage": "request", "message": "缺少有效的文章 id"}, 400)
+                        return
+                    result = state.writing_service.get_article(article_id)
+                    self.send_json(result, 200 if result.get("ok") else 404)
                     return
 
             static_relative = path.lstrip("/")
@@ -273,7 +342,16 @@ def make_handler(state: AppState):
 
         def read_body(self) -> bytes:
             length = int(self.headers.get("Content-Length", "0"))
+            if length > 10 * 1024 * 1024:
+                raise ValueError("请求体超过 10MB 限制")
             return self.rfile.read(length) if length else b""
+
+        def read_json_object(self) -> dict[str, Any]:
+            raw = self.read_body() or b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("请求体必须是 JSON 对象")
+            return payload
 
         def do_POST(self) -> None:
             path = urlparse(self.path).path
@@ -288,24 +366,141 @@ def make_handler(state: AppState):
                     headers={"Set-Cookie": state.sessions.clear_cookie()},
                 )
                 return
-            if path != "/api/wechat/drafts/batchget":
+
+            api_post_routes = {
+                "/api/wechat/drafts/batchget",
+                "/api/wechat/drafts/get",
+                "/api/wechat/drafts/add",
+                "/api/wechat/drafts/update",
+                "/api/wechat/drafts/delete",
+                "/api/wechat/drafts/switch",
+                "/api/wechat/drafts/sync",
+                "/api/models/create",
+                "/api/models/update",
+                "/api/models/delete",
+                "/api/models/set-default",
+                "/api/models/test",
+                "/api/writing/articles/create",
+                "/api/writing/articles/update",
+                "/api/writing/articles/delete",
+                "/api/writing/render-html",
+                "/api/writing/outline",
+                "/api/writing/generate",
+                "/api/writing/rewrite",
+                "/api/writing/generate-title",
+                "/api/writing/generate-digest",
+                "/api/writing/generate-cover-prompt",
+                "/api/writing/revisions/restore",
+                "/api/writing/review",
+                "/api/writing/approve",
+                "/api/writing/submit-draft",
+            }
+            if path not in api_post_routes:
                 self.send_json({"ok": False, "message": "Not found"}, 404)
                 return
+
             username = self.require_auth(api=True)
             if not username:
                 return
             try:
-                raw = self.read_body() or b"{}"
-                payload = json.loads(raw.decode("utf-8"))
-                if not isinstance(payload, dict):
-                    raise ValueError("请求体必须是 JSON 对象")
-                offset = int(payload.get("offset", 0))
-                count = int(payload.get("count", 1))
-                no_content = int(payload.get("no_content", 1))
-                result = state.draft_service.check_and_fetch(offset, count, no_content)
+                payload = self.read_json_object()
+                if path == "/api/wechat/drafts/batchget":
+                    offset = int(payload.get("offset", 0))
+                    count = int(payload.get("count", 1))
+                    no_content = int(payload.get("no_content", 1))
+                    result = state.draft_service.check_and_fetch(offset, count, no_content)
+                elif path == "/api/wechat/drafts/get":
+                    media_id = str(payload.get("media_id") or "")
+                    result = state.draft_service.get_draft_detail(media_id)
+                elif path == "/api/wechat/drafts/add":
+                    articles = payload.get("articles")
+                    result = state.draft_service.add_draft(articles)  # type: ignore[arg-type]
+                elif path == "/api/wechat/drafts/update":
+                    media_id = str(payload.get("media_id") or "")
+                    raw_index = payload.get("index", 0)
+                    if isinstance(raw_index, bool):
+                        raise ValueError("index 必须是整数")
+                    index = int(raw_index)
+                    article = payload.get("articles") if "articles" in payload else payload.get("article")
+                    result = state.draft_service.update_draft(media_id, index, article)  # type: ignore[arg-type]
+                elif path == "/api/wechat/drafts/delete":
+                    media_id = str(payload.get("media_id") or "")
+                    confirmed = bool(payload.get("confirmed", False))
+                    result = state.draft_service.delete_draft(media_id, confirmed=confirmed)
+                elif path == "/api/wechat/drafts/switch":
+                    checkonly = bool(payload.get("checkonly", True))
+                    confirmed = bool(payload.get("confirmed", False))
+                    result = state.draft_service.draft_switch(checkonly=checkonly, confirmed=confirmed)
+                elif path == "/api/wechat/drafts/sync":
+                    no_content = int(payload.get("no_content", 0))
+                    prune_missing = bool(payload.get("prune_missing", False))
+                    result = state.draft_service.sync_all_drafts(no_content=no_content, prune_missing=prune_missing)
+                elif path == "/api/models/create":
+                    result = state.model_service.create_model(payload)
+                elif path == "/api/models/update":
+                    model_id = self._require_int_field(payload, "id")
+                    result = state.model_service.update_model(model_id, payload)
+                elif path == "/api/models/delete":
+                    model_id = self._require_int_field(payload, "id")
+                    result = state.model_service.delete_model(model_id)
+                elif path == "/api/models/set-default":
+                    model_id = self._require_int_field(payload, "id")
+                    result = state.model_service.set_default_model(model_id)
+                elif path == "/api/models/test":
+                    result = state.model_service.test_model(payload)
+                elif path == "/api/writing/articles/create":
+                    result = state.writing_service.create_article(payload, username)
+                elif path == "/api/writing/articles/update":
+                    article_id = self._require_int_field(payload, "id")
+                    result = state.writing_service.update_article(article_id, payload, username=username)
+                elif path == "/api/writing/articles/delete":
+                    article_id = self._require_int_field(payload, "id")
+                    result = state.writing_service.delete_article(article_id)
+                elif path == "/api/writing/render-html":
+                    markdown = str(payload.get("content_markdown") or "")
+                    theme = str(payload.get("theme") or "wechat_clean")
+                    subtitle = str(payload.get("subtitle") or "")
+                    result = state.writing_service.render_html(markdown, theme=theme, subtitle=subtitle)
+                elif path == "/api/writing/outline":
+                    result = state.writing_service.generate_outline(payload, username)
+                elif path == "/api/writing/generate":
+                    result = state.writing_service.generate_article(payload, username)
+                elif path == "/api/writing/rewrite":
+                    article_id = self._require_int_field(payload, "article_id")
+                    result = state.writing_service.rewrite_article(article_id, payload, username)
+                elif path == "/api/writing/generate-title":
+                    result = state.writing_service.generate_titles(payload, username)
+                elif path == "/api/writing/generate-digest":
+                    result = state.writing_service.generate_digests(payload, username)
+                elif path == "/api/writing/generate-cover-prompt":
+                    result = state.writing_service.generate_cover_prompts(payload, username)
+                elif path == "/api/writing/revisions/restore":
+                    article_id = self._require_int_field(payload, "article_id")
+                    revision_id = self._require_int_field(payload, "revision_id")
+                    result = state.writing_service.restore_revision(article_id, revision_id, username)
+                elif path == "/api/writing/review":
+                    article_id = self._require_int_field(payload, "article_id")
+                    result = state.writing_service.review_article(article_id, payload, username)
+                elif path == "/api/writing/approve":
+                    article_id = self._require_int_field(payload, "article_id")
+                    approved = bool(payload.get("approved", True))
+                    result = state.writing_service.approve_article(article_id, approved, username)
+                else:  # /api/writing/submit-draft
+                    article_id = self._require_int_field(payload, "article_id")
+                    result = state.writing_service.submit_to_draft(article_id, payload, username)
                 self.send_json(result, 200 if result.get("ok") else 400)
-            except (ValueError, json.JSONDecodeError) as exc:
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self.send_json({"ok": False, "stage": "request", "message": str(exc)}, 400)
+
+        @staticmethod
+        def _require_int_field(payload: dict[str, Any], field_name: str) -> int:
+            raw = payload.get(field_name)
+            if isinstance(raw, bool) or raw in (None, ""):
+                raise ValueError(f"缺少有效的整数参数 {field_name}")
+            try:
+                return int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"参数 {field_name} 必须是整数") from exc
 
         def handle_login(self) -> None:
             raw = self.read_body()

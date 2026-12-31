@@ -3,13 +3,16 @@ import { Link, NavLink, useLocation } from 'react-router'
 import { Alert, Avatar, Button, Card, Descriptions, Result, Spin, Tag } from 'antd'
 import {
   AppstoreOutlined, EditOutlined, FileTextOutlined, LogoutOutlined,
-  SendOutlined, SettingOutlined, UserOutlined, WechatFilled,
+  RobotOutlined, SendOutlined, SettingOutlined, UserOutlined, WechatFilled,
 } from '@ant-design/icons'
 import { api, errorMessage, type Config } from './api'
 import { Brand } from './Brand'
 import { Dashboard } from './Dashboard'
-import { LocalDrafts, RequestLogs } from './Records'
+import { Drafts } from './Drafts'
+import { Models } from './Models'
+import { RequestLogs } from './Records'
 import { useResource } from './useResource'
+import { Writing } from './Writing'
 
 function Settings({ config }: { config: Config }) {
   return (
@@ -28,13 +31,13 @@ function Settings({ config }: { config: Config }) {
   )
 }
 
-function Placeholder({ writing = false }: { writing?: boolean }) {
+function Placeholder() {
   return (
     <Card>
       <Result
-        icon={writing ? <EditOutlined /> : <SendOutlined />}
-        title={writing ? '写作工作区' : '发布流程'}
-        subTitle={writing ? '选题、提纲、正文生成和审校功能尚未接入。' : '草稿预览、发布前检查和发布记录尚未接入。'}
+        icon={<SendOutlined />}
+        title="发布流程"
+        subTitle="草稿预览、发布前检查和发布记录尚未接入。"
       />
     </Card>
   )
@@ -42,8 +45,9 @@ function Placeholder({ writing = false }: { writing?: boolean }) {
 
 const pages = [
   { path: '/dashboard', title: '工作台', icon: <AppstoreOutlined />, render: () => <Dashboard /> },
-  { path: '/drafts', title: '草稿箱', icon: <FileTextOutlined />, render: () => <LocalDrafts /> },
-  { path: '/writing', title: 'AI 写作', icon: <EditOutlined />, render: () => <Placeholder writing /> },
+  { path: '/drafts', title: '草稿箱', icon: <FileTextOutlined />, render: () => <Drafts /> },
+  { path: '/writing', title: 'AI 写作', icon: <EditOutlined />, render: () => <Writing /> },
+  { path: '/models', title: '模型管理', icon: <RobotOutlined />, render: () => <Models /> },
   { path: '/publishing', title: '发布管理', icon: <SendOutlined />, render: () => <Placeholder /> },
   { path: '/settings', title: '系统设置', icon: <SettingOutlined />, render: (config: Config) => <Settings config={config} /> },
 ]

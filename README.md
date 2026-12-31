@@ -10,12 +10,14 @@
 - React + Ant Design 本地管理页面
 - `.env` 环境变量统一加载、前后端自动热更新（前端改动就地增量构建 + 浏览器自动刷新，不丢失登录态）
 - 启动时自动打印本地访问地址，并集成开源 `ngrok` 自动暴露外网访问地址
-- 微信 `cgi-bin/token` 令牌获取
-- 微信 `cgi-bin/draft/batchget` 草稿批量获取接口验证
-- SQLite 保存草稿快照和接口调用日志
+- 微信 `cgi-bin/token` 令牌获取与进程内自动缓存/过期重试
+- 微信草稿箱全套管理接口对接（`draft/add`、`draft/update`、`draft/delete`、`draft/get`、`draft/count`、`draft/batchget`、`draft/switch`）
+- 草稿箱前端管理页面：新建单/多图文或图片消息草稿、详情安全预览、编辑更新、确认删除、按 `media_id` 拉取、全量分页同步与本地搜索
+- AI 模型管理：支持 OpenAI 兼容、Anthropic、Gemini 与本地 Ollama 等多协议模型配置（接口地址、模型标识、API Key 脱敏存储、默认模型、启用开关、超时/温度/自定义请求头与连通性测试）
+- AI 写作工作台：选择模型生成文章提纲、一键创作结构化公众号文章、按指令 AI 润色改写、AI 审校与人工确认、多套微信公众号内联排版主题与 375px 手机预览、任务执行审计追踪，以及人工确认后一键提交/更新到微信公众号草稿箱
+- SQLite 保存草稿快照（含多图文与正文缓存）、模型配置、写作文章/任务历史和脱敏接口调用日志
 - CLI 权限检查脚本
-- AI 写作、发布管理、系统设置页面骨架
-- Agent 开发规范和提示词模板
+- 发布管理、系统设置页面与 Agent 开发规范/提示词模板
 
 ## 快速开始
 
@@ -50,24 +52,61 @@ APP_PASSWORD=change-me
 APP_SESSION_SECRET=replace-with-a-long-random-string
 ```
 
-登录后包含工作台、草稿箱、AI 写作、发布管理和系统设置菜单。
+登录后包含工作台、草稿箱、AI 写作、模型管理、发布管理和系统设置菜单。
 
-## 草稿接口权限验证
+## 模型管理与 AI 写作
 
-```bash
-python3 scripts/check_draft_permission.py
-```
+### 模型管理（`/models`）
 
-服务端会先获取 `access_token`，再调用草稿批量获取接口。
+基于 Python 标准库 `urllib.request` 实现统一模型客户端（`app/llm/client.py`），无需引入第三方 SDK，支持三类主流协议：
 
-```http
-POST https://api.weixin.qq.com/cgi-bin/draft/batchget?access_token=ACCESS_TOKEN
-Content-Type: application/json
+- `openai_compatible`：兼容 OpenAI、DeepSeek、通义千问 DashScope、智谱 GLM、Moonshot / Kimi、OneAPI / NewAPI、Ollama 本地模型等
+- `anthropic`：Anthropic Messages API（`/v1/messages`）
+- `gemini`：Google Gemini API（`/v1beta/models/{model}:generateContent`）
 
-{"offset": 0, "count": 1, "no_content": 1}
-```
+服务端路由：
 
-当前实现把 `count` 限制在 1 到 20，默认只拉取 1 条并设置 `no_content=1`。请求成功会保存草稿快照和调用日志。请求失败会保留微信 `errcode`、`errmsg`，并提示常见的权限、AppID、令牌和 IP 白名单问题。
+- `GET /api/models`：获取已配置模型列表（API Key 仅返回脱敏摘要 `api_key_masked`，不返回明文）及常见厂商快速预设
+- `POST /api/models/create` / `POST /api/models/update` / `POST /api/models/delete`：增删改模型配置（编辑时留空密钥保留原值）
+- `POST /api/models/set-default`：设置默认写作模型
+- `POST /api/models/test`：测试已保存模型或当前表单参数的连通性与延迟
+
+### AI 写作与草稿提交（`/writing`）
+
+AI 写作工作台采用「先建草稿文章记录 Idea -> 进入草稿持续迭代创作（初创 / 重新创作 / 二创 / 三创） -> AI 单独生成候选标题与摘要 -> 审校排版 -> 人工确认提交微信草稿箱」的迭代流程：
+
+- `GET /api/writing/meta`：获取微信排版主题、可用模型与本地草稿可复用的封面 `thumb_media_id`
+- `GET /api/writing/articles` / `GET /api/writing/articles/detail`：草稿文章列表（支持按草稿名称、标题、Idea、标签搜索和状态筛选）、详情、历史版本快照（`revisions`）与 AI 任务审计记录
+- `POST /api/writing/articles/create` / `update` / `delete`：创建草稿文章（含 `draft_name` 草稿名称、`idea_notes` 灵感备忘、`tags` 标签）、保存修改或手动创建版本快照
+- `POST /api/writing/outline`：AI 生成备选标题与结构化提纲
+- `POST /api/writing/generate`：按所选模型创作初稿或对已有文章执行「重新创作」（支持传入新方向提示 `regenerate_hint`，自动保留旧版本快照）
+- `POST /api/writing/rewrite`：按优化模式（润色打磨 / 扩写深化 / 精简干货 / 换风格重塑 / 按审校修复）与自定义指令进行二创、三创多轮迭代优化
+- `POST /api/writing/generate-title` / `POST /api/writing/generate-digest`：独立调用 AI 批量生成多角度公众号候选标题（含 32 字校验）与多风格摘要/导语（含 120 字校验）
+- `POST /api/writing/generate-cover-prompt`：独立调用 AI 生成适配微信公众号「AI 配图」与 Midjourney/Flux 的多风格封面图提示词方案（含中英文提示词、负向词、配色与 `2.35:1` / `1:1` 裁剪构图建议，持久化保存并支持一键复制）
+- `POST /api/writing/revisions/restore`：一键预览并回滚恢复到任意历史版本（恢复操作本身也会生成新版本号，不丢失现有内容）
+- `POST /api/writing/review` / `POST /api/writing/approve`：AI 审校（检查事实、逻辑、敏感表述和微信格式限制，支持一键将审校意见带入二创）与人工确认标记
+- `POST /api/writing/render-html`：支持 4 套微信公众号内联排版主题实时切换并经过白名单 HTML 安全清洗
+- `POST /api/writing/submit-draft`：强制要求 `confirmed=true` 人工确认后调用服务层 `DraftService` 提交新建或更新微信公众号草稿，并记录关联 `wechat_media_id` 与任务日志
+
+## 草稿箱接口对接与验证
+
+当前已完整对接微信公众平台草稿箱管理 7 个官方接口，并拓展了全量同步、本地检索、安全预览与确认保护能力：
+
+| 微信官方接口 | 本地服务端路由 | 功能说明 |
+| --- | --- | --- |
+| `POST /cgi-bin/draft/add` | `POST /api/wechat/drafts/add` | 新建草稿（支持单/多图文 `news`、图片消息 `newspic`、封面裁剪 `cover_info`、商品 `product_info`，UTF-8 原文传输不转义中文） |
+| `POST /cgi-bin/draft/update` | `POST /api/wechat/drafts/update` | 按 `media_id` 与文章位置 `index` 更新指定子文章 |
+| `POST /cgi-bin/draft/delete` | `POST /api/wechat/drafts/delete` | 永久删除草稿（服务层强制要求 `confirmed=true` 人工确认，并同步清理本地缓存） |
+| `POST /cgi-bin/draft/get` | `POST /api/wechat/drafts/get` | 按 `media_id` 获取草稿完整详情并写入本地 SQLite |
+| `GET /cgi-bin/draft/count` | `GET /api/wechat/drafts/count` | 获取微信草稿箱实时总数与本地缓存总数 |
+| `POST /cgi-bin/draft/batchget` | `POST /api/wechat/drafts/batchget` | 分页拉取草稿列表并保存快照（`no_content=1` 且 `update_time` 未变时自动保留本地已缓存正文） |
+| `POST /cgi-bin/draft/switch` | `POST /api/wechat/drafts/switch` | 查询（`checkonly=1`）或设置草稿箱开关（微信官方已标记废弃并全量开放；开启需人工二次确认） |
+| 拓展：`draft/count` + `draft/batchget` | `POST /api/wechat/drafts/sync` | 一键分页全量同步微信草稿到本地 SQLite，可选清理已失效缓存 |
+| 本地缓存检索 | `GET /api/drafts/local` / `GET /api/drafts/local/detail` | 支持关键词搜索本地草稿与读取详情 |
+
+在项目根目录运行 `python3 scripts/check_draft_permission.py` 验证草稿批量获取权限。
+
+请求成功会保存草稿快照和脱敏后的调用日志（自动过滤 `access_token`、`AppSecret`、`Cookie` 等敏感字段）。请求失败会保留微信 `errcode`、`errmsg`，并提示常见的权限、AppID、令牌、素材 ID、字数限制和 IP 白名单问题。
 
 ## 本地动态运行与外网穿透
 
